@@ -320,8 +320,8 @@
     padding:40px var(--pad);overflow:hidden;text-align:center}
   .hero-copy{position:relative;z-index:1}
   .image-trail{position:absolute;inset:0;overflow:hidden;pointer-events:none}
-  .trail-frame{position:absolute;width:190px;height:190px;margin:-95px;overflow:hidden}
-  .trail-frame img{width:100%;height:100%;object-fit:cover}
+  .trail-frame{position:absolute;translate:-50% -50%}
+  .trail-frame img{display:block;width:100%;height:auto}
   .hero .kicker{background:#000;color:#fff;padding:6px 14px;margin-bottom:22px;font-weight:400;letter-spacing:.1em}
   .hero h1{font-size:clamp(84px,13vw,192px);letter-spacing:-.075em}
   .hero h1 span,.hero p{padding:0;background:transparent}
@@ -575,23 +575,21 @@
     const hero = document.querySelector('.hero');
     const layer = hero.querySelector('.image-trail');
     const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
-    const ids = [287, 1001, 1025, 1026, 1027, 1028, 1029, 1030];
-    const fallback = ['tee-black-bg.jpg', 'hoodie-white-bg.jpg', 'bracelet-bg.jpg'];
-    let images;
+    const sources = [1, 2, 3, 4, 5, 6, 8, 9, 11].map(i => 'intro_imgs/intro_img' + i + '.jpg');
+    let remaining = [];
+    let lastSource;
     let previous;
-    let index = 0;
 
-    function loadImage(src) {
-      const image = new Image();
-      image.src = src;
-      return image;
+    function nextSource() {
+      if (!remaining.length) remaining = sources.slice();
+      const choices = remaining.filter(src => src !== lastSource);
+      lastSource = choices[Math.floor(Math.random() * choices.length)];
+      remaining.splice(remaining.indexOf(lastSource), 1);
+      return lastSource;
     }
 
-    hero.addEventListener('pointermove', event => {
+    hero.addEventListener('pointermove', async event => {
       if (event.pointerType === 'touch' || reducedMotion.matches) return;
-      if (!images) {
-        images = ids.map(id => loadImage('https://picsum.photos/id/' + id + '/300/300'));
-      }
       const x = event.clientX;
       const y = event.clientY;
       if (previous && Math.hypot(x - previous.x, y - previous.y) < 80) return;
@@ -602,16 +600,17 @@
       frame.className = 'trail-frame';
       frame.style.left = (x - bounds.left) + 'px';
       frame.style.top = (y - bounds.top) + 'px';
-      const source = images[index % images.length];
-      const image = source.complete && source.naturalWidth
-        ? source.cloneNode() : loadImage(fallback[index % fallback.length]);
-      index++;
+      const image = new Image();
+      image.src = nextSource();
       image.alt = '';
+      try { await image.decode(); } catch { return; }
+      const pixelRatio = Math.max(1, window.devicePixelRatio || 1);
+      frame.style.width = Math.min(120, image.naturalWidth / pixelRatio) + 'px';
       frame.append(image);
       layer.append(frame);
       image.animate([
-        {transform:'scale(2.4)', filter:'brightness(1.6)'},
-        {transform:'scale(1)', filter:'brightness(1)'}
+        {filter:'brightness(1.6)'},
+        {filter:'brightness(1)'}
       ], {duration:650, easing:'ease-out', fill:'forwards'});
       const animation = frame.animate([
         {transform:'scale(0)', opacity:1},
