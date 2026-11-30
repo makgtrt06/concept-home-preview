@@ -8,7 +8,7 @@
 
 <!--
   IMATGES (posa-les a la mateixa carpeta que aquest fitxer):
-  1. pattern-dots.png     -> pattern de punts negres (1446 × 2715)
+  1. (pattern-dots.png ja no es fa servir: el fons ara és l'efecte Dither en WebGL)
   2. tee-black-bg.jpg     -> samarreta blanca, fons negre
   3. hoodie-white-bg.jpg  -> dessuadora blava, fons blanc
   4. logo.png             -> logo (36 × 36)
@@ -18,7 +18,7 @@
 <style>
   :root{
     --black:#000;
-    --white:#fafafa;
+    --white:#fff;
     --line:rgba(0,0,0,.9);
     --pad:clamp(20px,4vw,64px);
     --max:1440px;
@@ -28,22 +28,15 @@
   body{
     font-family:"Helvetica Neue",Helvetica,Arial,sans-serif;
     color:var(--black);
-    background-color:var(--white);
     position:relative;
     -webkit-font-smoothing:antialiased;
     overflow-x:hidden;
   }
-  /* Pattern de punts per TOT el fons, sobre blanc.
-     Els punts negres es converteixen en gris amb l'opacitat:
-     --dots-opacity més baix = gris més clar; més alt = gris més fosc. */
-  :root{--dots-opacity:.1}
-  body::before{
-    content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
-    background-image:url("pattern-dots.png");
-    background-repeat:repeat-y;
-    background-position:top center;
-    background-size:max(100vw,1100px) auto;
-    opacity:var(--dots-opacity);
+  /* Fons Dither: canvas WebGL fix a tota la pantalla, darrere de tot el contingut */
+  html{background:#fff}
+  #dither{
+    position:fixed;inset:0;width:100%;height:100%;z-index:-1;
+    pointer-events:none;display:block;image-rendering:pixelated;
   }
   a{color:inherit;text-decoration:none}
   img{display:block;max-width:100%}
@@ -314,6 +307,8 @@
 </head>
 <body>
 
+  <canvas id="dither" aria-hidden="true"></canvas>
+
   <div class="topbar">Get 50% off the bracelet with any purchase.</div>
 
   <header>
@@ -499,6 +494,213 @@
     const badge = document.getElementById('cart-count');
     if (n > 0) { badge.textContent = n; badge.hidden = false; }
   } catch(e){}
+
+  /* ---------- Fons Dither (WebGL, sense llibreries) ----------
+     Versió vanilla del component <Dither/> de React Bits, amb els mateixos paràmetres. */
+  (function(){
+    const cfg = {
+      waveColor:'#a0a0a0', backgroundColor:'#ffffff',
+      colorNum:4, pixelSize:2,
+      waveSpeed:0.05, waveFrequency:3, waveAmplitude:0.3,
+      mouseRadius:0.1, mouseStrength:0.8, trail:0.3,
+      // Punts de color (la resta continuen sent grisos)
+      orangeColor:'#f26a1b', blueColor:'#10307f',
+      orangeAmount:0.025, blueAmount:0.025    // 0.025 = ~2,5% dels punts de cada color
+    };
+    const canvas = document.getElementById('dither');
+    const gl = canvas.getContext('webgl', {antialias:false, alpha:false});
+    if (!gl) return;                                   // sense WebGL: queda el color de fons
+    const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    const hex = h => [1,3,5].map(i => parseInt(h.slice(i,i+2),16)/255);
+
+    const vs = 'attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}';
+    const fs = `
+      precision highp float;
+      uniform vec2 resolution; uniform float time;
+      uniform float waveSpeed, waveFrequency, waveAmplitude;
+      uniform vec3 waveColor, bgColor, orangeColor, blueColor;
+      uniform vec2 accent;         // probabilitat de punt taronja, probabilitat de punt blau fosc
+      uniform vec3 trailPts[64];   // x,y del cursor (px) + força (1 = fresc, 0 = esvaït)
+      uniform float mouseRadius, mouseStrength;
+      uniform float colorNum, pixelSize;
+
+      vec4 mod289(vec4 x){return x - floor(x*(1./289.))*289.;}
+      vec4 permute(vec4 x){return mod289(((x*34.)+1.)*x);}
+      vec4 taylorInvSqrt(vec4 r){return 1.79284291400159 - 0.85373472095314*r;}
+      vec2 fade(vec2 t){return t*t*t*(t*(t*6.-15.)+10.);}
+      float cnoise(vec2 P){
+        vec4 Pi = floor(P.xyxy) + vec4(0.,0.,1.,1.);
+        vec4 Pf = fract(P.xyxy) - vec4(0.,0.,1.,1.);
+        Pi = mod289(Pi);
+        vec4 ix = Pi.xzxz, iy = Pi.yyww, fx = Pf.xzxz, fy = Pf.yyww;
+        vec4 i = permute(permute(ix)+iy);
+        vec4 gx = fract(i*(1./41.))*2.-1.;
+        vec4 gy = abs(gx)-.5;
+        vec4 tx = floor(gx+.5);
+        gx = gx - tx;
+        vec2 g00=vec2(gx.x,gy.x), g10=vec2(gx.y,gy.y), g01=vec2(gx.z,gy.z), g11=vec2(gx.w,gy.w);
+        vec4 norm = taylorInvSqrt(vec4(dot(g00,g00),dot(g01,g01),dot(g10,g10),dot(g11,g11)));
+        g00*=norm.x; g01*=norm.y; g10*=norm.z; g11*=norm.w;
+        float n00=dot(g00,vec2(fx.x,fy.x));
+        float n10=dot(g10,vec2(fx.y,fy.y));
+        float n01=dot(g01,vec2(fx.z,fy.z));
+        float n11=dot(g11,vec2(fx.w,fy.w));
+        vec2 f = fade(Pf.xy);
+        vec2 nx = mix(vec2(n00,n01), vec2(n10,n11), f.x);
+        return 2.3*mix(nx.x, nx.y, f.y);
+      }
+      float fbm(vec2 p){
+        float amp = waveAmplitude, freq = waveFrequency, v = 0.;
+        for(int i=0;i<4;i++){ v += amp*abs(cnoise(p*freq)); freq*=2.; amp*=.5; }
+        return v;
+      }
+      float pattern(vec2 p){ vec2 p2 = p - time*waveSpeed; return fbm(p + fbm(p2)); }
+
+      float hash21(vec2 p){
+        p = fract(p*vec2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x*p.y);
+      }
+
+      // Matriu de Bayer 8x8
+      float bayer8(vec2 c){
+        vec2 q = c; float b = 0.;
+        for(int i=0;i<3;i++){
+          vec2 m = mod(q,2.);
+          float v = m.x<.5 ? (m.y<.5 ? 0. : 3.) : (m.y<.5 ? 2. : 1.);
+          b = b*4. + v; q = floor(q/2.);
+        }
+        return b/64.;
+      }
+
+      void main(){
+        vec2 cell = floor(gl_FragCoord.xy/pixelSize);
+        vec2 fc = (cell+.5)*pixelSize;
+        float aspect = resolution.x/resolution.y;
+        vec2 uv = fc/resolution - .5; uv.x *= aspect;
+
+        float f = pattern(uv);
+
+        // Mouse "erase" amb trail: esborra les ones al voltant del cursor i de les
+        // posicions per on ha passat, que es van esvaint
+        float eff = 0.;
+        for(int i=0;i<64;i++){
+          float s = trailPts[i].z;
+          if (s > 0.) {
+            vec2 m = (trailPts[i].xy/resolution - .5)*vec2(1.,-1.); m.x *= aspect;
+            eff = max(eff, (1. - smoothstep(0., mouseRadius, length(uv - m)))*s);
+          }
+        }
+        f -= mouseStrength*eff;
+        f = clamp(f,0.,1.);
+
+        // Dither Bayer + quantització a colorNum nivells
+        float steps = colorNum - 1.;
+        f = clamp(f + (bayer8(cell)-.25)/steps, 0., 1.);
+        f = floor(f*steps + .5)/steps;
+
+        // La majoria de punts són grisos; uns pocs (a l'atzar, fixos per posició)
+        // es pinten de taronja o de blau fosc, a color ple perquè destaquin.
+        vec3 dotColor = waveColor;
+        float h = hash21(cell);
+        if (f > 0.) {
+          if (h < accent.x)               { dotColor = orangeColor; f = max(f, .85); }
+          else if (h < accent.x + accent.y) { dotColor = blueColor;   f = max(f, .85); }
+        }
+
+        gl_FragColor = vec4(mix(bgColor, dotColor, f), 1.);
+      }`;
+
+    function sh(type, src){
+      const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { console.warn(gl.getShaderInfoLog(s)); return null; }
+      return s;
+    }
+    const v = sh(gl.VERTEX_SHADER, vs), f = sh(gl.FRAGMENT_SHADER, fs);
+    if (!v || !f) return;
+    const prog = gl.createProgram();
+    gl.attachShader(prog, v); gl.attachShader(prog, f); gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return;
+    gl.useProgram(prog);
+
+    const buf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+    const loc = gl.getAttribLocation(prog, 'p');
+    gl.enableVertexAttribArray(loc);
+    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+    const U = n => gl.getUniformLocation(prog, n);
+    const u = {
+      res:U('resolution'), time:U('time'), speed:U('waveSpeed'), freq:U('waveFrequency'), amp:U('waveAmplitude'),
+      wave:U('waveColor'), bg:U('bgColor'), trail:U('trailPts'), mr:U('mouseRadius'), ms:U('mouseStrength'),
+      cn:U('colorNum'), ps:U('pixelSize'),
+      orange:U('orangeColor'), blue:U('blueColor'), accent:U('accent')
+    };
+    gl.uniform3fv(u.orange, hex(cfg.orangeColor));
+    gl.uniform3fv(u.blue, hex(cfg.blueColor));
+    gl.uniform2f(u.accent, cfg.orangeAmount, cfg.blueAmount);
+    gl.uniform1f(u.speed, cfg.waveSpeed);
+    gl.uniform1f(u.freq, cfg.waveFrequency);
+    gl.uniform1f(u.amp, cfg.waveAmplitude);
+    gl.uniform3fv(u.wave, hex(cfg.waveColor));
+    gl.uniform3fv(u.bg, hex(cfg.backgroundColor));
+    gl.uniform1f(u.mr, cfg.mouseRadius);
+    gl.uniform1f(u.ms, cfg.mouseStrength);
+    gl.uniform1f(u.cn, cfg.colorNum);
+    gl.uniform1f(u.ps, cfg.pixelSize);
+
+    function resize(){
+      canvas.width = window.innerWidth;       // 1 píxel de canvas = 1 píxel CSS (més lleuger)
+      canvas.height = window.innerHeight;
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.uniform2f(u.res, canvas.width, canvas.height);
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // Cursor amb trail: cada posició per on passa deixa una "taca" d'esborrat que s'esvaeix.
+    // cfg.trail controla quant triga a esvair-se (0 = quasi gens, 1 = uns 3,6 s).
+    const N = 64;                              // màx. de punts (el 0 és el cursor actual)
+    const life = (0.6 + cfg.trail*3)*1000;     // ms
+    const pts = [];                            // {x, y, t}
+    const trailBuf = new Float32Array(N*3);
+    let pos = null, last = null;
+    if (!still) {
+      window.addEventListener('pointermove', e => { pos = {x:e.clientX, y:e.clientY}; }, {passive:true});
+      document.documentElement.addEventListener('mouseleave', () => { pos = null; last = null; });
+    }
+    function addPoints(now){
+      if (!pos) return;
+      if (!last) { last = {x:pos.x, y:pos.y}; pts.push({x:pos.x, y:pos.y, t:now}); return; }
+      const gap = Math.max(6, cfg.mouseRadius*canvas.height*0.3);   // separació entre taques
+      const dx = pos.x - last.x, dy = pos.y - last.y, d = Math.hypot(dx, dy);
+      const n = Math.floor(d/gap);
+      for (let i = 1; i <= n; i++) {
+        pts.push({x:last.x + dx/d*gap*i, y:last.y + dy/d*gap*i, t:now});
+      }
+      if (n > 0) { last.x += dx/d*gap*n; last.y += dy/d*gap*n; }
+    }
+
+    const t0 = performance.now();
+    function frame(now){
+      addPoints(now);
+      while (pts.length && now - pts[0].t > life) pts.shift();
+      while (pts.length > N-1) pts.shift();
+      trailBuf.fill(0);
+      if (pos) { trailBuf[0] = pos.x; trailBuf[1] = pos.y; trailBuf[2] = 1; }
+      pts.forEach((p, i) => {
+        trailBuf[(i+1)*3] = p.x; trailBuf[(i+1)*3+1] = p.y;
+        trailBuf[(i+1)*3+2] = Math.max(0, 1 - (now - p.t)/life);
+      });
+      gl.uniform3fv(u.trail, trailBuf);
+      gl.uniform1f(u.time, still ? 0 : (now - t0)/1000);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (!still) requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  })();
 
   /* Tanca "Terms and policies" en fer clic fora o prémer Esc */
   const policies = document.querySelector('.policies');
